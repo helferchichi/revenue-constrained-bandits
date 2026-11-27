@@ -1,6 +1,6 @@
 # Contextual Bandits with Minimum Aggregated Revenue Constraints (MAB-ARC)
 
-Reference implementation and empirical validation of **Multi-Armed Bandits with Aggregated Revenue Constraints (MAB-ARC)**, from Chapter 4 of Hafedh El Ferchichi's PhD thesis (*Active Ranking, Matchmaking, and Constrained Bandits*, CREST / ENSAE, Université Paris-Saclay, 2025; joint work with Ahmed Ben Yahmed, Marc Abeille, and Vianney Perchet).
+Reference implementation and empirical validation of **Contextual Multi-Armed Bandits with Minimum Aggregated Revenue Constraints (MAB-ARC)**, published at **ICLR 2026** (Ahmed Ben Yahmed, Hafedh El Ferchichi, Marc Abeille, and Vianney Perchet; [arXiv:2510.12523](https://arxiv.org/abs/2510.12523)) and featured as Chapter 4 of Hafedh El Ferchichi's PhD thesis (*Active Ranking, Matchmaking, and Constrained Bandits*, CREST / ENSAE, Université Paris-Saclay, 2025).
 
 ## Overview
 
