@@ -17,6 +17,9 @@ class MABARCInstance:
         lambdas: Minimum required aggregated revenue per arm of shape ``(n_arms,)``.
         sigma: Conditional sub-Gaussian reward noise standard deviation.
         name: Human-readable instance identifier.
+        mean_reward_bounds: Optional known (lower, upper) bounds shared by all
+            arm-context reward means. These bounds describe the means, while
+            realized Gaussian rewards may fall outside them.
     """
 
     mu: np.ndarray
@@ -24,6 +27,7 @@ class MABARCInstance:
     lambdas: np.ndarray
     sigma: float = 1.0
     name: str = ""
+    mean_reward_bounds: tuple[float, float] | None = None
 
     def __post_init__(self) -> None:
         mu = np.asarray(self.mu, dtype=float)
@@ -44,6 +48,12 @@ class MABARCInstance:
             )
         if self.sigma <= 0.0:
             raise ValueError("sigma must be strictly positive")
+        if self.mean_reward_bounds is not None:
+            lower, upper = self.mean_reward_bounds
+            if not np.isfinite([lower, upper]).all() or lower > upper:
+                raise ValueError("mean_reward_bounds must be finite and ordered")
+            if not np.all((lower <= mu) & (mu <= upper)):
+                raise ValueError("mean_reward_bounds must contain all reward means")
         object.__setattr__(self, "mu", mu)
         object.__setattr__(self, "context_probs", probs)
         object.__setattr__(self, "lambdas", lam)
@@ -92,6 +102,7 @@ def colab_kkt_instance(normalize_probs: bool = True) -> MABARCInstance:
             lambdas=lambdas,
             sigma=1.0,
             name="Colab K=3, C=7 KKT Benchmark",
+            mean_reward_bounds=(-12.0, 16.0),
         )
     return MABARCInstance(
         mu=mu_weighted,
@@ -99,6 +110,7 @@ def colab_kkt_instance(normalize_probs: bool = True) -> MABARCInstance:
         lambdas=lambdas,
         sigma=1.0,
         name="Colab K=3, C=7 KKT Benchmark (Unnormalized)",
+        mean_reward_bounds=(-12.0, 12.0),
     )
 
 
@@ -119,6 +131,7 @@ def thesis_saturated_instance() -> MABARCInstance:
         lambdas=np.array([1.0, 0.25, 0.5], dtype=float),
         sigma=1.0,
         name="Thesis Table 4.8 (Saturated Regime)",
+        mean_reward_bounds=(-12.0, 12.0),
     )
 
 
@@ -139,6 +152,7 @@ def thesis_non_saturating_instance() -> MABARCInstance:
         lambdas=np.array([1.0, 1.0, 1.0], dtype=float),
         sigma=1.0,
         name="Thesis Table 4.10 (Non-Saturating Regime)",
+        mean_reward_bounds=(-12.0, 12.0),
     )
 
 
@@ -150,6 +164,7 @@ def thesis_greedy_counterexample() -> MABARCInstance:
         lambdas=np.array([0.1, 0.1], dtype=float),
         sigma=1.0,
         name="Thesis Table 4.12 (Greedy Counterexample)",
+        mean_reward_bounds=(-12.0, 12.0),
     )
 
 
@@ -173,4 +188,5 @@ def margin_scaled_instance(gamma_target: float) -> MABARCInstance:
         lambdas=lambdas,
         sigma=1.0,
         name=f"Margin-Scaled Instance (gamma*={gamma_target:.3g})",
+        mean_reward_bounds=(-12.0, 18.0),
     )

@@ -1,6 +1,20 @@
 # Contextual Bandits with Minimum Aggregated Revenue Constraints (MAB-ARC)
 
-Reference implementation and empirical validation of **Contextual Multi-Armed Bandits with Minimum Aggregated Revenue Constraints (MAB-ARC)**, published at **ICLR 2026** (*Contextual Multi-Armed Bandits with Minimum Aggregated Revenue Constraints*, Ahmed Ben Yahmed, Hafedh El Ferchichi, Marc Abeille, and Vianney Perchet; preprint: *Multi-Armed Bandits with Minimum Aggregated Revenue Constraints*, [arXiv:2510.12523](https://arxiv.org/abs/2510.12523)) and featured as Chapter 4 of Hafedh El Ferchichi's PhD thesis (*Learning Structured Rankings and Matchings in Stochastic Bandit Models*, ENSAE Paris, Institut Polytechnique de Paris, 2025).
+How should a learner trade off reward and constraint violations when each arm must earn a minimum expected revenue across contexts? An optimistic LP prioritizes reward. An optimistic-pessimistic LP allocates more conservatively when it can certify feasibility using lower confidence bounds.
+
+This repository contains Python implementations and synthetic benchmarks for the work in Chapter 4 of Hafedh El Ferchichi's PhD thesis, *Learning Structured Rankings and Matchings in Stochastic Bandit Models* (ENSAE Paris, Institut Polytechnique de Paris, 2025). The related paper, by Ahmed Ben Yahmed, Hafedh El Ferchichi, Marc Abeille and Vianney Perchet, appeared at ICLR 2026. [Proceedings](https://proceedings.iclr.cc/paper_files/paper/2026/hash/f835e09c1c31020a55e6c26ee60086b9-Abstract-Conference.html) · [Preprint](https://arxiv.org/abs/2510.12523)
+
+## Reward versus constraint violations
+
+In the synthetic benchmark with two binding revenue constraints, switching from OLP to OPLP reduced mean cumulative constraint violation from **516 to 108** and increased mean cumulative regret from **40 to 572**. The experiment uses 6,000 rounds, three arms, three equally likely contexts, Gaussian reward noise with unit variance, and five seeds. The shaded bands show one standard deviation across seeds.
+
+![Regret, constraint violations, and expected reward by round in the saturated benchmark](figures/saturated-benchmark.png)
+
+Reproduce the figure and the Greedy counterexample by running the [executed benchmark notebook](notebooks/02_olp_oplp_online_benchmarks.ipynb). After installing the dependencies below:
+
+```bash
+jupyter nbconvert --to notebook --execute --ExecutePreprocessor.timeout=600 notebooks/02_olp_oplp_online_benchmarks.ipynb
+```
 
 ## Overview
 
@@ -12,11 +26,17 @@ $$
 
 Because constraints couple decisions globally across contexts, naive context-free policies and greedy plug-in rules fail. The `mab_arc` package implements:
 
-- **Offline Planning LP & KKT Diagnostics (`mab_arc.lp_oracle`)**: Exact SciPy HiGHS and CVXPY solvers, dual shadow-price extraction ($\alpha_k, \nu_c$), Slater feasibility margin ($\gamma^\star$), and full KKT / Lemma 4.7.2 optimality verification.
+- **Offline Planning LP & KKT Diagnostics (`mab_arc.lp_oracle`)**: SciPy HiGHS and CVXPY solutions, dual shadow prices ($\alpha_k, \nu_c$), the Slater feasibility margin ($\gamma^\star$), and numerical KKT diagnostics.
 - **Online Learning Policies (`mab_arc.policies`)**:
-  - `OLPPolicy` (Algorithm 24 — Optimistic LP): solves $\text{LP}(\text{UCB}_t, \text{UCB}_t)$ for $O(\log^2 T)$ cumulative regret and $O(\sqrt{|K \cap I^\star| T \log T})$ constraint violation.
-  - `OPLPPolicy` (Algorithm 25 — Optimistic-Pessimistic LP): solves $\text{LP}(\text{UCB}_t, \text{LCB}_t)$ with optimistic fallback, achieving $O(\sqrt{T \log T})$ regret and $O(\lambda / {\gamma^\star}^2 \log^2 T)$ constraint violation.
-  - `GreedyLPPolicy` & `ContextFreeOLPPolicy`: baselines illustrating linear-regret failure under non-forced exploration (Thesis Table 4.12) and suboptimality/infeasibility when ignoring context structure.
+  - `OLPPolicy` (Algorithm 24 in the thesis) solves $\text{LP}(\text{UCB}_t, \text{UCB}_t)$ to prioritize reward.
+  - `OPLPPolicy` (Algorithm 25) solves $\text{LP}(\text{UCB}_t, \text{LCB}_t)$ with an optimistic fallback when the pessimistic LP is infeasible.
+  - `GreedyLPPolicy` and `ContextFreeOLPPolicy` compare the value of continued exploration and observing the current context. Greedy samples each arm once in each context and uses empirical means thereafter. Its full allocation matrix represents the actual choice rule for each possible context, including warm-up.
+
+### Assumptions and implementation
+
+The paper's regret and violation bounds assume known i.i.d. context probabilities, conditionally sub-Gaussian reward noise and a feasible, nondegenerate planning LP. OPLP also requires strict feasibility. The code uses an optional soft-slack LP if the optimistic LP fails. The reported curves use the per-round positive parts of the oracle reward gap and arm-level expected revenue shortfalls, accumulated over rounds.
+
+Bundled examples declare a known interval for the **reward means**. OLP and OPLP initialize unseen arm-context estimates from its endpoints. For custom simulations, pass `mean_reward_bounds=(lower, upper)` to `MABARCInstance` or supply prior bounds with `init_ucb` and `init_lcb`. With no applicable bounds, OLP and OPLP sample missing pairs before using the LP. Context-Free OLP needs observations only at the arm level. The simulator holds the true means to generate data and score policies. Policy initialization uses the declared bounds or observations.
 
 ## Repository Structure
 

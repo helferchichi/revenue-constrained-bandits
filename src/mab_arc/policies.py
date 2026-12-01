@@ -18,27 +18,37 @@ class BaseMABARCPolicy(ABC):
         instance: MABARCInstance,
         seed: int = 0,
         ucb_scale: float = 1.0,
-        init_ucb: float = 12.0,
-        init_lcb: float = -12.0,
+        init_ucb: float | None = None,
+        init_lcb: float | None = None,
     ) -> None:
         self.instance = instance
         self.rng = np.random.default_rng(seed)
         self.ucb_scale = float(ucb_scale)
-        self.init_ucb = float(init_ucb)
-        self.init_lcb = float(init_lcb)
+        lower, upper = instance.mean_reward_bounds or (None, None)
+        self.init_ucb = upper if init_ucb is None else float(init_ucb)
+        self.init_lcb = lower if init_lcb is None else float(init_lcb)
+        if self.init_ucb is not None and not np.isfinite(self.init_ucb):
+            raise ValueError("init_ucb must be finite")
+        if self.init_lcb is not None and not np.isfinite(self.init_lcb):
+            raise ValueError("init_lcb must be finite")
+        if self.init_ucb is not None and self.init_lcb is not None and self.init_lcb > self.init_ucb:
+            raise ValueError("init_lcb cannot exceed init_ucb")
 
         self.counts = np.zeros((instance.n_arms, instance.n_contexts), dtype=float)
         self.reward_sums = np.zeros((instance.n_arms, instance.n_contexts), dtype=float)
         self.t = 0
         self.fallback_count = 0
 
-    def _confidence_estimates(self, t: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        means = np.divide(
+    def _empirical_means(self) -> np.ndarray:
+        return np.divide(
             self.reward_sums,
             self.counts,
             out=np.zeros_like(self.reward_sums),
             where=self.counts > 0,
         )
+
+    def _confidence_estimates(self, t: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        means = self._empirical_means()
         radius = np.where(
             self.counts > 0,
             self.ucb_scale
@@ -49,13 +59,29 @@ class BaseMABARCPolicy(ABC):
             ),
             0.0,
         )
-        ucb = np.where(self.counts > 0, means + radius, self.init_ucb)
-        lcb = np.where(self.counts > 0, means - radius, self.init_lcb)
+        initial_upper = self.init_ucb if self.init_ucb is not None else np.inf
+        initial_lower = self.init_lcb if self.init_lcb is not None else -np.inf
+        ucb = np.where(self.counts > 0, means + radius, initial_upper)
+        lcb = np.where(self.counts > 0, means - radius, initial_lower)
         return means, ucb, lcb
+
+    def _warmup_allocation(self) -> np.ndarray:
+        """Sample the first unseen arm in incomplete contexts."""
+        weights = np.full_like(self.counts, 1.0 / self.instance.n_arms)
+        for c in range(self.instance.n_contexts):
+            unseen = np.flatnonzero(self.counts[:, c] == 0)
+            if unseen.size:
+                weights[:, c] = 0.0
+                weights[unseen[0], c] = 1.0
+        return weights
 
     @abstractmethod
     def compute_allocation(self, context: int) -> np.ndarray:
-        """Return allocation matrix w(t) of shape ``(n_arms, n_contexts)``."""
+        """Return the full allocation matrix for every possible current context.
+
+        For a fixed policy state, column c must give the distribution that
+        would be used if the current context were c.
+        """
 
     def select_action(self, context: int) -> tuple[int, np.ndarray]:
         """Compute round allocation ``w(t)`` and sample an arm for ``context``."""
@@ -76,6 +102,8 @@ class OLPPolicy(BaseMABARCPolicy):
     name = "OLP"
 
     def compute_allocation(self, context: int) -> np.ndarray:
+        if self.init_ucb is None and np.any(self.counts == 0):
+            return self._warmup_allocation()
         _, ucb, _ = self._confidence_estimates(self.t)
         sol = solve_planning_lp(
             ucb,
@@ -97,6 +125,8 @@ class OPLPPolicy(BaseMABARCPolicy):
     name = "OPLP"
 
     def compute_allocation(self, context: int) -> np.ndarray:
+        if (self.init_ucb is None or self.init_lcb is None) and np.any(self.counts == 0):
+            return self._warmup_allocation()
         _, ucb, lcb = self._confidence_estimates(self.t)
         sol = solve_planning_lp(
             ucb, lcb, self.instance.context_probs, self.instance.lambdas
@@ -119,24 +149,7 @@ class GreedyLPPolicy(BaseMABARCPolicy):
     name = "Greedy"
 
     def compute_allocation(self, context: int) -> np.ndarray:
-        unvisited = np.where(self.counts[:, context] == 0)[0]
-        if unvisited.size > 0:
-            w = np.zeros((self.instance.n_arms, self.instance.n_contexts), dtype=float)
-            w[int(unvisited[0]), context] = 1.0
-            means, _, _ = self._confidence_estimates(self.t)
-            fallback_sol = solve_planning_lp(
-                means,
-                means,
-                self.instance.context_probs,
-                self.instance.lambdas,
-                slack_penalty=1e4,
-            )
-            for c in range(self.instance.n_contexts):
-                if c != context:
-                    w[:, c] = fallback_sol.weights[:, c]
-            return w
-
-        means, _, _ = self._confidence_estimates(self.t)
+        means = self._empirical_means()
         sol = solve_planning_lp(
             means,
             means,
@@ -144,7 +157,13 @@ class GreedyLPPolicy(BaseMABARCPolicy):
             self.instance.lambdas,
             slack_penalty=1e4,
         )
-        return sol.weights
+        weights = sol.weights.copy()
+        for c in range(self.instance.n_contexts):
+            unseen = np.flatnonzero(self.counts[:, c] == 0)
+            if unseen.size:
+                weights[:, c] = 0.0
+                weights[unseen[0], c] = 1.0
+        return weights
 
 
 class ContextFreeOLPPolicy(BaseMABARCPolicy):
@@ -154,6 +173,11 @@ class ContextFreeOLPPolicy(BaseMABARCPolicy):
 
     def compute_allocation(self, context: int) -> np.ndarray:
         n_k = self.counts.sum(axis=1)
+        unseen = np.flatnonzero(n_k == 0)
+        if self.init_ucb is None and unseen.size:
+            weights = np.zeros_like(self.counts)
+            weights[unseen[0], :] = 1.0
+            return weights
         sum_k = self.reward_sums.sum(axis=1)
         mean_k = np.divide(sum_k, n_k, out=np.zeros(self.instance.n_arms), where=n_k > 0)
         rad_k = np.where(
@@ -167,7 +191,9 @@ class ContextFreeOLPPolicy(BaseMABARCPolicy):
             ),
             0.0,
         )
-        ucb_k = np.where(n_k > 0, mean_k + rad_k, self.init_ucb)
+        ucb_k = mean_k + rad_k
+        if unseen.size:
+            ucb_k[unseen] = self.init_ucb
         ucb_1c = ucb_k[:, None]
         p_1c = np.array([self.instance.context_probs.sum()], dtype=float)
         sol = solve_planning_lp(

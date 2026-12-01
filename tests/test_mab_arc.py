@@ -1,16 +1,19 @@
 """Unit tests for MAB-ARC planning LP, KKT optimality, and online policies."""
 
 import numpy as np
+import pytest
 
 from mab_arc import (
     ContextFreeOLPPolicy,
     GreedyLPPolicy,
+    MABARCInstance,
     OLPPolicy,
     OPLPPolicy,
     colab_kkt_instance,
     compute_feasibility_margin,
     margin_scaled_instance,
     run_benchmark,
+    run_episode,
     solve_planning_lp,
     solve_planning_lp_cvxpy,
     thesis_greedy_counterexample,
@@ -98,3 +101,41 @@ def test_greedy_smoke_on_counterexample() -> None:
     res = run_benchmark(inst, factories, horizon=400, n_runs=3, base_seed=7)
     assert res["OLP"].regret_mean.shape == (400,)
     assert res["Greedy"].violation_mean.shape == (400,)
+
+
+def test_greedy_scores_actual_context_contingent_warmup() -> None:
+    inst = thesis_greedy_counterexample()
+
+    def partially_observed_policy(instance: MABARCInstance, seed: int) -> GreedyLPPolicy:
+        policy = GreedyLPPolicy(instance, seed)
+        policy.update(arm=0, context=0, reward=1.0)
+        return policy
+
+    # Only arm 1 is unseen in context 0, and both arms are unseen in context 1.
+    # The policy therefore selects each context's best arm (mean reward 2),
+    # and each arm earns 1 in expectation, meeting its minimum target.
+    episode = run_episode(inst, partially_observed_policy, horizon=1, seed=0)
+    assert episode.cum_revenue[0] == pytest.approx(2.0)
+    assert episode.cum_regret[0] == pytest.approx(0.0)
+    assert episode.cum_violation[0] == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize("policy_type", [OLPPolicy, OPLPPolicy])
+def test_missing_prior_bounds_trigger_exploration(
+    policy_type: type[OLPPolicy] | type[OPLPPolicy],
+) -> None:
+    inst = MABARCInstance(
+        mu=np.array([[30.0, 40.0], [45.0, 25.0]]),
+        context_probs=np.array([0.5, 0.5]),
+        lambdas=np.array([1.0, 1.0]),
+    )
+    policy = policy_type(inst)
+    for context in (1, 0, 1, 0):
+        arm, _ = policy.select_action(context)
+        assert policy.counts[arm, context] == 0
+        policy.update(arm, context, inst.mu[arm, context])
+
+    assert np.all(policy.counts == 1)
+    _, weights = policy.select_action(1)
+    assert np.all(np.isfinite(weights))
+    np.testing.assert_allclose(weights.sum(axis=0), 1.0)
